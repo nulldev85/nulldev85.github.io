@@ -855,7 +855,13 @@
       height: 100%;
       pointer-events: none;
     }
-    @media print { .snowfall { display: none; } }
+    .snow-cap {
+      position: absolute;
+      left: -1px;
+      z-index: 1;
+      pointer-events: none;
+    }
+    @media print { .snowfall, .snow-cap { display: none; } }
     .app, .source { position: relative; isolation: isolate; }
     .app {
       box-shadow:
@@ -1900,7 +1906,15 @@
       const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
       const STEP = 3;
       const ground = { h: new Float32Array(0), max: 26 };
-      const ledges = [...document.querySelectorAll(".app")].map((el, n) => ({ el, seed: 3 + n * 2.3, h: new Float32Array(0), max: 10, r: 20, rect: null }));
+      // Each card's cap is drawn on a small canvas inside the card, so it
+      // scrolls with the card instead of trailing it by a frame.
+      const ledges = [...document.querySelectorAll(".app")].map((el, n) => {
+        const cv = document.createElement("canvas");
+        cv.className = "snow-cap";
+        cv.setAttribute("aria-hidden", "true");
+        el.append(cv);
+        return { el, cv, cx: cv.getContext("2d"), seed: 3 + n * 2.3, h: new Float32Array(0), max: 10, r: 20, w: 0, pad: 0, dpr: 0, rect: null, dirty: true };
+      });
       const flakes = [];
       let width = 0, height = 0, dpr = 1, rafId = 0, last = 0;
 
@@ -1925,11 +1939,12 @@
         const env = Math.max(0, Math.min(1, (d - l.r * 0.25) / (l.r * 1.2)));
         return l.max * Math.pow(env, 0.5) * (0.72 + 0.28 * lumps(i, l.seed));
       }
-      // The card's top edge, following its rounded corners.
-      function ledgeBase(l, i) {
+      // How far the card's top edge drops at its rounded corners.
+      function cornerDrop(l, i) {
         const w = l.rect.width, x = Math.min(i * STEP, w), d = Math.min(x, w - x), r = l.r;
-        return l.rect.top + 0.5 + (d >= r ? 0 : r - Math.sqrt(r * r - (r - d) * (r - d)));
+        return d >= r ? 0 : r - Math.sqrt(r * r - (r - d) * (r - d));
       }
+      const ledgeBase = (l, i) => l.rect.top + 0.5 + cornerDrop(l, i);
 
       function fit(arr, n, start, capAt) {
         if (arr.length === n) return arr;
@@ -1977,10 +1992,21 @@
         for (const l of ledges) {
           l.rect = l.el.getBoundingClientRect();
           const n = Math.ceil(l.rect.width / STEP) + 1;
-          if (l.h.length !== n) {
+          if (l.h.length !== n || l.dpr !== dpr) {
             l.r = parseFloat(getComputedStyle(l.el).borderTopLeftRadius) || 20;
             l.max = l.rect.width < 420 ? 10 : 15;
             l.h = fit(l.h, n, 0.62, i => ledgeCap(l, i));
+            l.w = l.rect.width;
+            l.pad = l.max + 4;
+            l.dpr = dpr;
+            const ch = l.pad + l.r + 2;
+            l.cv.width = Math.max(1, Math.round(l.w * dpr));
+            l.cv.height = Math.max(1, Math.round(ch * dpr));
+            l.cv.style.width = l.w + "px";
+            l.cv.style.height = ch + "px";
+            l.cv.style.top = -(l.pad + 1) + "px";
+            l.cx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            l.dirty = true;
           }
         }
       }
@@ -1996,14 +2022,17 @@
       }
       // Snow slumps instead of stacking into spikes.
       function settle(arr, capAt) {
+        let moved = false;
         for (let i = 1; i < arr.length; i++) {
           const d = arr[i] - arr[i - 1];
           if (Math.abs(d) > 1.6) {
             const m = (Math.abs(d) - 1.6) * 0.25 * Math.sign(d);
             arr[i] -= m;
             arr[i - 1] = Math.min(capAt(i - 1), arr[i - 1] + m);
+            if (Math.abs(m) > 0.01) moved = true;
           }
         }
+        return moved;
       }
 
       function update(dt, now) {
@@ -2026,7 +2055,7 @@
               const top = ledgeBase(l, i) - l.h[i];
               if (prevY + f.r <= top + 1 && f.y + f.r >= top) {
                 deposit(l.h, i, f.r * f.r * 6, j => ledgeCap(l, j));
-                landed = true;
+                l.dirty = landed = true;
                 break;
               }
             }
@@ -2043,10 +2072,10 @@
           }
         }
         settle(ground.h, groundCap);
-        for (const l of ledges) settle(l.h, j => ledgeCap(l, j));
+        for (const l of ledges) if (settle(l.h, j => ledgeCap(l, j))) l.dirty = true;
       }
 
-      function drawPile(n, xAt, topAt, baseAt, y0, y1) {
+      function drawPile(ctx, n, xAt, topAt, baseAt, y0, y1) {
         ctx.beginPath();
         ctx.moveTo(xAt(0), topAt(0));
         for (let i = 1; i < n - 1; i++) {
@@ -2089,12 +2118,14 @@
           ctx.globalAlpha = 1;
         }
         for (const l of ledges) {
-          const rc = l.rect;
-          if (!rc || rc.bottom < 0 || rc.top - l.max > height) continue;
-          drawPile(l.h.length, i => rc.left + Math.min(i * STEP, rc.width), i => ledgeBase(l, i) - l.h[i], i => ledgeBase(l, i) + 0.5, rc.top - l.max, rc.top);
+          if (!l.dirty) continue;
+          l.dirty = false;
+          const top = l.pad;
+          l.cx.clearRect(0, 0, l.w, l.pad + l.r + 2);
+          drawPile(l.cx, l.h.length, i => Math.min(i * STEP, l.w), i => top + 0.5 + cornerDrop(l, i) - l.h[i], i => top + 1 + cornerDrop(l, i), top - l.max, top);
         }
         const h = ground.h;
-        drawPile(h.length, i => i * STEP, i => height - h[i], () => height + 1, height - ground.max - 4, height);
+        drawPile(ctx, h.length, i => i * STEP, i => height - h[i], () => height + 1, height - ground.max - 4, height);
       }
 
       if (still) {
@@ -2103,7 +2134,6 @@
           rafId = requestAnimationFrame(() => { rafId = 0; measure(); draw(false); });
         };
         addEventListener("resize", redraw, { passive: true });
-        addEventListener("scroll", redraw, { passive: true });
         redraw();
         return;
       }
