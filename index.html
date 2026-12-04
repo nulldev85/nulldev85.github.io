@@ -844,6 +844,69 @@
     @media (max-width: 600px) { .grid-field { --hex-w: 44px; --hex-h: 76px; } }
     @media (prefers-reduced-motion: reduce), print { .hex-streaks { display: none; } }
 
+    /* Winter: snow falls behind the page, settles on the cards and drifts
+       up along the bottom; card edges frost over. Remove this block, the
+       .snowfall canvas and the snow script to go back to the classic look
+       (saved as the classic-layout branch). */
+    .snowfall {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+    @media print { .snowfall { display: none; } }
+    .app, .source { position: relative; isolation: isolate; }
+    .app {
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.06),
+        inset 0 0 0 1px rgba(214, 236, 255, 0.035),
+        inset 0 0 26px rgba(186, 222, 255, 0.075);
+    }
+    .app::before,
+    .source::before {
+      content: "";
+      position: absolute;
+      inset: -1px;
+      z-index: -1;
+      border-radius: inherit;
+      pointer-events: none;
+      background:
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='260'%3E%3Cfilter id='c'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.018 .2' numOctaves='4' seed='11' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .9 0 0 0 0 .96 0 0 0 0 1 0 0 0 3.4 -1.9'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23c)'/%3E%3C/svg%3E") 0 0 / 260px 260px,
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='s'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' seed='4' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .93 0 0 0 0 .97 0 0 0 0 1 0 0 0 5 -2.75'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23s)'/%3E%3C/svg%3E") 0 0 / 180px 180px,
+        radial-gradient(150px 110px at 0 100%, rgba(210, 234, 255, 0.11), transparent 70%),
+        radial-gradient(150px 110px at 100% 100%, rgba(210, 234, 255, 0.11), transparent 70%);
+      -webkit-mask-image:
+        radial-gradient(170px 120px at 0 100%, #000 10%, transparent 72%),
+        radial-gradient(170px 120px at 100% 100%, #000 10%, transparent 72%),
+        radial-gradient(120px 80px at 0 0, rgba(0, 0, 0, 0.75), transparent 72%),
+        radial-gradient(120px 80px at 100% 0, rgba(0, 0, 0, 0.75), transparent 72%),
+        linear-gradient(to right, #000, transparent 16px, transparent calc(100% - 16px), #000),
+        linear-gradient(to bottom, rgba(0, 0, 0, 0.6), transparent 12px, transparent calc(100% - 14px), #000);
+      mask-image:
+        radial-gradient(170px 120px at 0 100%, #000 10%, transparent 72%),
+        radial-gradient(170px 120px at 100% 100%, #000 10%, transparent 72%),
+        radial-gradient(120px 80px at 0 0, rgba(0, 0, 0, 0.75), transparent 72%),
+        radial-gradient(120px 80px at 100% 0, rgba(0, 0, 0, 0.75), transparent 72%),
+        linear-gradient(to right, #000, transparent 16px, transparent calc(100% - 16px), #000),
+        linear-gradient(to bottom, rgba(0, 0, 0, 0.6), transparent 12px, transparent calc(100% - 14px), #000);
+      opacity: 0.8;
+    }
+    .source::before { opacity: 0.55; }
+    /* Keep the footer line clear of the drift along the bottom. */
+    body .site-footer { padding-bottom: 34px; }
+    @media (max-width: 600px) { body .site-footer { padding-bottom: 26px; } }
+    /* A string of C9 bulbs along the top bar and down both sides. */
+    .lights {
+      position: fixed;
+      inset: 0;
+      z-index: 31;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+    @media print { .lights { display: none; } }
+
     /* Hero: a word typed, held, taken back, and the next one typed */
     .hero {
       text-align: center;
@@ -1044,7 +1107,9 @@
 
   <div class="grid-field" aria-hidden="true">
     <canvas class="hex-streaks"></canvas>
+    <canvas class="snowfall"></canvas>
   </div>
+  <canvas class="lights" aria-hidden="true"></canvas>
 
   <main class="wrap" id="top">
     <h1 class="sr-only">Null’s Apps</h1>
@@ -1821,6 +1886,463 @@
         }
       });
       start();
+    })();
+  </script>
+  <script>
+    // Snow: flakes drift down behind the page, settle in a cap on top of
+    // each app card and build a drift along the bottom of the screen.
+    // Reduced motion keeps the settled snow and skips the falling.
+    (() => {
+      const field = document.querySelector(".grid-field");
+      const canvas = field?.querySelector(".snowfall");
+      const ctx = canvas?.getContext("2d");
+      if (!field || !canvas || !ctx) return;
+      const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const STEP = 3;
+      const ground = { h: new Float32Array(0), max: 26 };
+      const ledges = [...document.querySelectorAll(".app")].map((el, n) => ({ el, seed: 3 + n * 2.3, h: new Float32Array(0), max: 10, r: 20, rect: null }));
+      const flakes = [];
+      let width = 0, height = 0, dpr = 1, rafId = 0, last = 0;
+
+      const sprite = document.createElement("canvas");
+      sprite.width = sprite.height = 24;
+      {
+        const g = sprite.getContext("2d");
+        const grad = g.createRadialGradient(12, 12, 0, 12, 12, 12);
+        grad.addColorStop(0, "rgba(255,255,255,1)");
+        grad.addColorStop(0.4, "rgba(246,251,255,0.9)");
+        grad.addColorStop(0.7, "rgba(236,246,255,0.28)");
+        grad.addColorStop(1, "rgba(236,246,255,0)");
+        g.fillStyle = grad;
+        g.fillRect(0, 0, 24, 24);
+      }
+
+      // A few slow waves so settled snow is lumpy rather than ruled.
+      const lumps = (i, seed) => 0.55 * Math.sin(i * 0.13 + seed) + 0.3 * Math.sin(i * 0.37 + seed * 2.1) + 0.15 * Math.sin(i * 0.91 + seed * 3.7);
+      const groundCap = i => ground.max * (0.78 + 0.22 * lumps(i, 5.3));
+      function ledgeCap(l, i) {
+        const w = l.rect.width, x = Math.min(i * STEP, w), d = Math.min(x, w - x);
+        const env = Math.max(0, Math.min(1, (d - l.r * 0.25) / (l.r * 1.2)));
+        return l.max * Math.pow(env, 0.5) * (0.72 + 0.28 * lumps(i, l.seed));
+      }
+      // The card's top edge, following its rounded corners.
+      function ledgeBase(l, i) {
+        const w = l.rect.width, x = Math.min(i * STEP, w), d = Math.min(x, w - x), r = l.r;
+        return l.rect.top + 0.5 + (d >= r ? 0 : r - Math.sqrt(r * r - (r - d) * (r - d)));
+      }
+
+      function fit(arr, n, start, capAt) {
+        if (arr.length === n) return arr;
+        const out = new Float32Array(n);
+        for (let i = 0; i < n; i++) {
+          if (!arr.length) { out[i] = capAt(i) * start; continue; }
+          const p = (i / Math.max(1, n - 1)) * (arr.length - 1);
+          const a = Math.floor(p), b = Math.min(arr.length - 1, a + 1);
+          out[i] = Math.min(capAt(i), arr[a] + (arr[b] - arr[a]) * (p - a));
+        }
+        return out;
+      }
+
+      function spawn(f, anywhere) {
+        const r = 0.55 + Math.pow(Math.random(), 2.4) * 2.1;
+        f.r = r;
+        f.bx = Math.random() * width;
+        f.x = f.bx;
+        f.y = anywhere ? Math.random() * height : -4 - Math.random() * 30;
+        f.vy = 16 + r * 13 + Math.random() * 9;
+        f.sway = 4 + Math.random() * 16;
+        f.freq = 0.15 + Math.random() * 0.35;
+        f.phase = Math.random() * Math.PI * 2;
+        f.alpha = 0.3 + (r / 2.65) * 0.6;
+        f.sticks = Math.random() < 0.4;
+        return f;
+      }
+
+      function measure() {
+        const w = field.clientWidth, h = field.clientHeight;
+        const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
+        if (w !== width || h !== height || nextDpr !== dpr) {
+          width = w;
+          height = h;
+          dpr = nextDpr;
+          canvas.width = Math.max(1, Math.round(w * dpr));
+          canvas.height = Math.max(1, Math.round(h * dpr));
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ground.max = w < 600 ? 18 : 26;
+          ground.h = fit(ground.h, Math.ceil(w / STEP) + 1, 0.4, groundCap);
+          const want = Math.round(Math.min(170, Math.max(45, (w * h) / 9000)));
+          while (flakes.length < want) flakes.push(spawn({}, true));
+          flakes.length = want;
+        }
+        for (const l of ledges) {
+          l.rect = l.el.getBoundingClientRect();
+          const n = Math.ceil(l.rect.width / STEP) + 1;
+          if (l.h.length !== n) {
+            l.r = parseFloat(getComputedStyle(l.el).borderTopLeftRadius) || 20;
+            l.max = l.rect.width < 420 ? 10 : 15;
+            l.h = fit(l.h, n, 0.62, i => ledgeCap(l, i));
+          }
+        }
+      }
+
+      function deposit(arr, i, area, capAt) {
+        for (let k = -4; k <= 4; k++) {
+          const j = i + k;
+          if (j < 0 || j >= arr.length) continue;
+          const cap = capAt(j);
+          if (arr[j] >= cap) continue;
+          arr[j] = Math.min(cap, arr[j] + (area / STEP / 4.3) * Math.exp(-(k * k) / 6) * (1 - (arr[j] / cap) * 0.6));
+        }
+      }
+      // Snow slumps instead of stacking into spikes.
+      function settle(arr, capAt) {
+        for (let i = 1; i < arr.length; i++) {
+          const d = arr[i] - arr[i - 1];
+          if (Math.abs(d) > 1.6) {
+            const m = (Math.abs(d) - 1.6) * 0.25 * Math.sign(d);
+            arr[i] -= m;
+            arr[i - 1] = Math.min(capAt(i - 1), arr[i - 1] + m);
+          }
+        }
+      }
+
+      function update(dt, now) {
+        const wind = Math.sin(now * 0.00009) * 9 + Math.sin(now * 0.00023) * 4;
+        const secs = now / 1000;
+        for (const f of flakes) {
+          const prevY = f.y;
+          f.y += f.vy * dt;
+          f.bx += wind * dt * (0.6 + f.r * 0.25);
+          if (f.bx < -30) f.bx += width + 60;
+          else if (f.bx > width + 30) f.bx -= width + 60;
+          const x = f.x = f.bx + Math.sin(secs * f.freq * 6.283 + f.phase) * f.sway;
+          if (f.sticks) {
+            let landed = false;
+            for (const l of ledges) {
+              const rc = l.rect;
+              if (!rc || x < rc.left || x > rc.right) continue;
+              const i = Math.round((x - rc.left) / STEP);
+              if (i < 0 || i >= l.h.length) continue;
+              const top = ledgeBase(l, i) - l.h[i];
+              if (prevY + f.r <= top + 1 && f.y + f.r >= top) {
+                deposit(l.h, i, f.r * f.r * 6, j => ledgeCap(l, j));
+                landed = true;
+                break;
+              }
+            }
+            if (landed) { spawn(f, false); continue; }
+          }
+          if (x >= 0 && x <= width) {
+            const i = Math.round(x / STEP);
+            if (f.y + f.r >= height - ground.h[i]) {
+              deposit(ground.h, i, f.r * f.r * 12, groundCap);
+              spawn(f, false);
+            }
+          } else if (f.y > height + 10) {
+            spawn(f, false);
+          }
+        }
+        settle(ground.h, groundCap);
+        for (const l of ledges) settle(l.h, j => ledgeCap(l, j));
+      }
+
+      function drawPile(n, xAt, topAt, baseAt, y0, y1) {
+        ctx.beginPath();
+        ctx.moveTo(xAt(0), topAt(0));
+        for (let i = 1; i < n - 1; i++) {
+          const x = xAt(i), y = topAt(i), nx = xAt(i + 1), ny = topAt(i + 1);
+          ctx.quadraticCurveTo(x, y, (x + nx) / 2, (y + ny) / 2);
+        }
+        ctx.lineTo(xAt(n - 1), topAt(n - 1));
+        for (let i = n - 1; i >= 0; i--) ctx.lineTo(xAt(i), baseAt(i));
+        ctx.closePath();
+        const g = ctx.createLinearGradient(0, y0, 0, y1);
+        g.addColorStop(0, "rgba(251,253,255,0.97)");
+        g.addColorStop(0.6, "rgba(226,239,252,0.95)");
+        g.addColorStop(1, "rgba(190,212,236,0.93)");
+        ctx.fillStyle = g;
+        ctx.fill();
+        // A cold rim of light along the top of the snow.
+        ctx.beginPath();
+        ctx.moveTo(xAt(0), topAt(0));
+        for (let i = 1; i < n - 1; i++) {
+          const x = xAt(i), y = topAt(i), nx = xAt(i + 1), ny = topAt(i + 1);
+          ctx.quadraticCurveTo(x, y, (x + nx) / 2, (y + ny) / 2);
+        }
+        ctx.lineTo(xAt(n - 1), topAt(n - 1));
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = "rgba(214,236,255,0.16)";
+        ctx.stroke();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = "rgba(255,255,255,0.85)";
+        ctx.stroke();
+      }
+
+      function draw(withFlakes) {
+        ctx.clearRect(0, 0, width, height);
+        if (withFlakes) {
+          for (const f of flakes) {
+            const s = f.r * 3.2;
+            ctx.globalAlpha = f.alpha;
+            ctx.drawImage(sprite, f.x - s / 2, f.y - s / 2, s, s);
+          }
+          ctx.globalAlpha = 1;
+        }
+        for (const l of ledges) {
+          const rc = l.rect;
+          if (!rc || rc.bottom < 0 || rc.top - l.max > height) continue;
+          drawPile(l.h.length, i => rc.left + Math.min(i * STEP, rc.width), i => ledgeBase(l, i) - l.h[i], i => ledgeBase(l, i) + 0.5, rc.top - l.max, rc.top);
+        }
+        const h = ground.h;
+        drawPile(h.length, i => i * STEP, i => height - h[i], () => height + 1, height - ground.max - 4, height);
+      }
+
+      if (still) {
+        const redraw = () => {
+          if (rafId) return;
+          rafId = requestAnimationFrame(() => { rafId = 0; measure(); draw(false); });
+        };
+        addEventListener("resize", redraw, { passive: true });
+        addEventListener("scroll", redraw, { passive: true });
+        redraw();
+        return;
+      }
+
+      function frame(now) {
+        rafId = 0;
+        if (document.hidden) return;
+        const dt = last ? Math.min(0.05, (now - last) / 1000) : 0;
+        last = now;
+        measure();
+        update(dt, now);
+        draw(true);
+        rafId = requestAnimationFrame(frame);
+      }
+      function start() {
+        if (rafId || document.hidden) return;
+        last = 0;
+        rafId = requestAnimationFrame(frame);
+      }
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+          if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+        } else {
+          start();
+        }
+      });
+      start();
+    })();
+  </script>
+  <script>
+    // Christmas lights: a string of C9 bulbs clipped along the bottom of
+    // the top bar and down both sides of the screen. A few bulbs twinkle;
+    // reduced motion keeps every bulb steadily lit.
+    (() => {
+      const canvas = document.querySelector(".lights");
+      const ctx = canvas?.getContext("2d");
+      const bar = document.querySelector(".site-top");
+      if (!canvas || !ctx) return;
+      const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      // Red, green, amber, blue, warm yellow: the classic outdoor string.
+      const colors = [[255, 42, 34], [26, 200, 88], [255, 150, 24], [46, 116, 255], [255, 212, 66]];
+      const GLOW = 36;
+      const base = document.createElement("canvas");
+      const bctx = base.getContext("2d");
+      let width = 0, height = 0, dpr = 1, scale = 1, top = 0, rafId = 0, lastDraw = 0;
+      let bulbs = [], lit = [], unlit = [], glows = [];
+
+      const rnd = (i, s) => { const v = Math.sin(i * 127.1 + s * 311.7) * 43758.5453; return v - Math.floor(v); };
+      const tint = (c, f) => c.map(v => Math.round(f >= 0 ? v + (255 - v) * f : v * (1 + f)));
+      const rgb = (c, a = 1) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+
+      // One bulb pointing down, 16 × 30 px, hanging from (8, 0).
+      function makeBulb(c, on) {
+        const k = dpr * scale, cv = document.createElement("canvas");
+        cv.width = Math.ceil(16 * k);
+        cv.height = Math.ceil(30 * k);
+        const g = cv.getContext("2d");
+        g.scale(k, k);
+        g.beginPath();
+        g.moveTo(4.8, 8.5);
+        g.bezierCurveTo(1.6, 11.5, 1.8, 18.5, 8, 27.5);
+        g.bezierCurveTo(14.2, 18.5, 14.4, 11.5, 11.2, 8.5);
+        g.closePath();
+        const rg = g.createRadialGradient(8, 14, 0, 8, 15, 11);
+        if (on) {
+          rg.addColorStop(0, rgb(tint(c, 0.9)));
+          rg.addColorStop(0.22, rgb(tint(c, 0.5)));
+          rg.addColorStop(0.58, rgb(c));
+          rg.addColorStop(1, rgb(tint(c, -0.45)));
+        } else {
+          rg.addColorStop(0, rgb(tint(c, -0.3)));
+          rg.addColorStop(0.55, rgb(tint(c, -0.58)));
+          rg.addColorStop(1, rgb(tint(c, -0.8)));
+        }
+        g.fillStyle = rg;
+        g.fill();
+        g.lineWidth = 0.5;
+        g.strokeStyle = "rgba(0,0,0,0.3)";
+        g.stroke();
+        g.save();
+        g.translate(5.7, 14);
+        g.rotate(0.22);
+        g.beginPath();
+        g.ellipse(0, 0, 1, 3.4, 0, 0, Math.PI * 2);
+        g.fillStyle = on ? "rgba(255,255,255,0.6)" : "rgba(255,255,255,0.26)";
+        g.fill();
+        g.restore();
+        const sg = g.createLinearGradient(4.5, 0, 11.5, 0);
+        sg.addColorStop(0, "#0a1d0d");
+        sg.addColorStop(0.45, "#2f5e35");
+        sg.addColorStop(1, "#091a0b");
+        g.fillStyle = sg;
+        g.beginPath();
+        g.roundRect(4.5, 1, 7, 8.2, 1.6);
+        g.fill();
+        g.strokeStyle = "rgba(0,0,0,0.38)";
+        g.lineWidth = 0.6;
+        g.beginPath();
+        g.moveTo(4.8, 3.7); g.lineTo(11.2, 3.7);
+        g.moveTo(4.8, 6.3); g.lineTo(11.2, 6.3);
+        g.stroke();
+        return cv;
+      }
+      function makeGlow(c) {
+        const k = dpr * scale, cv = document.createElement("canvas");
+        cv.width = cv.height = Math.ceil(GLOW * 2 * k);
+        const g = cv.getContext("2d");
+        g.scale(k, k);
+        const rg = g.createRadialGradient(GLOW, GLOW, 0, GLOW, GLOW, GLOW);
+        rg.addColorStop(0, rgb(c, 0.5));
+        rg.addColorStop(0.18, rgb(c, 0.26));
+        rg.addColorStop(0.45, rgb(c, 0.07));
+        rg.addColorStop(1, rgb(c, 0));
+        g.fillStyle = rg;
+        g.fillRect(0, 0, GLOW * 2, GLOW * 2);
+        return cv;
+      }
+
+      function layout() {
+        width = canvas.clientWidth;
+        height = canvas.clientHeight;
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        scale = width < 600 ? 0.78 : 1;
+        top = bar ? Math.round(bar.getBoundingClientRect().bottom) - 1 : 0;
+        canvas.width = base.width = Math.max(1, Math.round(width * dpr));
+        canvas.height = base.height = Math.max(1, Math.round(height * dpr));
+        lit = colors.map(c => makeBulb(c, true));
+        unlit = colors.map(c => makeBulb(c, false));
+        glows = colors.map(makeGlow);
+        bulbs = [];
+        const runs = [];
+        const sag = 7 * scale;
+        // Along the bottom edge of the top bar.
+        const nTop = Math.max(4, Math.round(width / (54 * scale)));
+        const topPts = [];
+        for (let i = 0; i < nTop; i++) topPts.push({ x: ((i + 0.5) * width) / nTop, y: top, a: (rnd(i, 1) - 0.5) * 0.26 });
+        runs.push({ from: { x: -6, y: top }, to: { x: width + 6, y: top }, pts: topPts, nx: 0, ny: 1 });
+        // Down each side, from the corners.
+        const y0 = top + 22 * scale, y1 = height - 6;
+        const nSide = Math.max(2, Math.round((y1 - y0) / (62 * scale)));
+        for (const side of [-1, 1]) {
+          const x = side < 0 ? 3 * scale : width - 3 * scale;
+          const pts = [];
+          for (let i = 0; i < nSide; i++) {
+            pts.push({ x, y: y0 + ((i + 0.5) * (y1 - y0)) / nSide, a: side * 0.9 + (rnd(i, side + 4) - 0.5) * 0.3 });
+          }
+          runs.push({ from: { x, y: top }, to: { x, y: height + 6 }, pts, nx: -side, ny: 0 });
+        }
+        bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        bctx.clearRect(0, 0, width, height);
+        let n = 0;
+        for (const run of runs) {
+          // The wire sags between clips: down on the top run, inward on the sides.
+          const path = new Path2D();
+          const all = [run.from, ...run.pts, run.to];
+          path.moveTo(all[0].x, all[0].y);
+          for (let i = 1; i < all.length; i++) {
+            const p = all[i - 1], q = all[i];
+            path.quadraticCurveTo((p.x + q.x) / 2 + run.nx * sag * 2, (p.y + q.y) / 2 + run.ny * sag * 2, q.x, q.y);
+          }
+          bctx.lineCap = "round";
+          bctx.lineWidth = 2.2 * scale;
+          bctx.strokeStyle = "rgba(10,24,13,0.96)";
+          bctx.stroke(path);
+          bctx.lineWidth = 0.7 * scale;
+          bctx.strokeStyle = "rgba(150,190,150,0.16)";
+          bctx.stroke(path);
+          for (const p of run.pts) {
+            const ci = n % colors.length;
+            const twinkle = rnd(n, 9) < 0.16;
+            bulbs.push({
+              x: p.x, y: p.y, cos: Math.cos(p.a), sin: Math.sin(p.a), ci,
+              twinkle, period: 3 + rnd(n, 11) * 5, offset: rnd(n, 13) * 8,
+              shimmer: 0.8 + rnd(n, 15) * 1.2, phase: rnd(n, 17) * 6.283,
+            });
+            n++;
+          }
+        }
+        const s = scale;
+        for (const b of bulbs) {
+          bctx.setTransform(dpr * b.cos, dpr * b.sin, -dpr * b.sin, dpr * b.cos, dpr * b.x, dpr * b.y);
+          bctx.drawImage(unlit[b.ci], -8 * s, 0, 16 * s, 30 * s);
+        }
+        bctx.setTransform(1, 0, 0, 1, 0, 0);
+      }
+
+      function brightness(b, secs) {
+        let v = 0.9 + 0.1 * Math.sin(secs * b.shimmer + b.phase);
+        if (b.twinkle) {
+          const c = (secs + b.offset) % b.period;
+          v *= c < 0.35 ? 1 - c / 0.35 : c < 0.85 ? 0 : c < 1.35 ? (c - 0.85) / 0.5 : 1;
+        }
+        return v;
+      }
+
+      function draw(now) {
+        const secs = now / 1000, s = scale;
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(base, 0, 0);
+        ctx.globalCompositeOperation = "lighter";
+        for (const b of bulbs) {
+          const v = still ? 1 : brightness(b, secs);
+          b.v = v;
+          if (v < 0.02) continue;
+          ctx.setTransform(dpr * b.cos, dpr * b.sin, -dpr * b.sin, dpr * b.cos, dpr * b.x, dpr * b.y);
+          ctx.globalAlpha = v;
+          ctx.drawImage(glows[b.ci], -GLOW * s, (17 - GLOW) * s, GLOW * 2 * s, GLOW * 2 * s);
+        }
+        ctx.globalCompositeOperation = "source-over";
+        for (const b of bulbs) {
+          if (b.v < 0.02) continue;
+          ctx.setTransform(dpr * b.cos, dpr * b.sin, -dpr * b.sin, dpr * b.cos, dpr * b.x, dpr * b.y);
+          ctx.globalAlpha = b.v;
+          ctx.drawImage(lit[b.ci], -8 * s, 0, 16 * s, 30 * s);
+        }
+        ctx.globalAlpha = 1;
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+      }
+
+      function frame(now) {
+        rafId = 0;
+        if (document.hidden) return;
+        if (now - lastDraw > 32) { lastDraw = now; draw(now); }
+        rafId = requestAnimationFrame(frame);
+      }
+      let resizeQueued = false;
+      addEventListener("resize", () => {
+        if (resizeQueued) return;
+        resizeQueued = true;
+        requestAnimationFrame(() => { resizeQueued = false; layout(); draw(performance.now()); });
+      }, { passive: true });
+      layout();
+      draw(performance.now());
+      if (still) return;
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden && !rafId) rafId = requestAnimationFrame(frame);
+      });
+      rafId = requestAnimationFrame(frame);
     })();
   </script>
 </body>
