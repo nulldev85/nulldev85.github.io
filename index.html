@@ -2303,11 +2303,14 @@
           bctx.stroke(path);
           for (const p of run.pts) {
             const ci = n % colors.length;
-            const twinkle = rnd(n, 9) < 0.16;
+            // Every seventh bulb fades fully off and on, spread along all three runs.
+            const twinkle = n % 7 === 3;
+            const flutterAt = performance.now() / 1000 + rnd(n, 19) * 8;
             bulbs.push({
               x: p.x, y: p.y, cos: Math.cos(p.a), sin: Math.sin(p.a), ci,
-              twinkle, period: 3 + rnd(n, 11) * 5, offset: rnd(n, 13) * 8,
-              shimmer: 0.8 + rnd(n, 15) * 1.2, phase: rnd(n, 17) * 6.283,
+              twinkle, period: 4 + rnd(n, 11) * 5, offset: rnd(n, 13) * 8,
+              shimmer: 1.5 + rnd(n, 15) * 2.5, phase: rnd(n, 17) * 6.283,
+              flutterAt, flutterEnd: flutterAt + 0.12 + rnd(n, 21) * 0.5,
             });
             n++;
           }
@@ -2320,8 +2323,20 @@
         bctx.setTransform(1, 0, 0, 1, 0, 0);
       }
 
+      // Every bulb flickers like a real filament: a restless glow that never
+      // quite holds still, and now and then a quick stutter, as if the bulb
+      // sits a little loose in its socket.
       function brightness(b, secs) {
-        let v = 0.9 + 0.1 * Math.sin(secs * b.shimmer + b.phase);
+        let v = 0.88 + 0.06 * Math.sin(secs * b.shimmer + b.phase) + 0.04 * Math.sin(secs * b.shimmer * 3.7 + b.phase * 2);
+        v += (Math.random() - 0.5) * 0.07;
+        if (secs >= b.flutterAt) {
+          if (secs < b.flutterEnd) {
+            v *= 0.3 + 0.7 * Math.random();
+          } else {
+            b.flutterAt = secs + 1.5 + Math.random() * 9;
+            b.flutterEnd = b.flutterAt + 0.12 + Math.random() * 0.55;
+          }
+        }
         if (b.twinkle) {
           const c = (secs + b.offset) % b.period;
           v *= c < 0.35 ? 1 - c / 0.35 : c < 0.85 ? 0 : c < 1.35 ? (c - 0.85) / 0.5 : 1;
